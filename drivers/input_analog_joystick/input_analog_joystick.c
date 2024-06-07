@@ -26,6 +26,9 @@ LOG_MODULE_REGISTER(zmk_input_analog_joystick);
 
 #define ADC_INPUT_POS_OFFSET SAADC_CH_PSELP_PSELP_AnalogInput0
 
+static const struct device *const battery =
+    DEVICE_DT_GET(DT_CHOSEN(zmk_battery));
+
 K_THREAD_STACK_DEFINE(joystick_trigger_stack_area,
                       CONFIG_INPUT_ANALOG_JOYSTICK_WORKQUEUE_STACK_SIZE);
 static struct k_work_q joystick_work_q;
@@ -42,6 +45,28 @@ static inline int32_t normalize(int32_t mv, int32_t min_mv, int32_t max_mv,
             -1.0, 1.0);
   int32_t res = (int32_t)(127 * val);
   return (abs(res) < dead_zone) ? 0 : res;
+}
+
+static inline bool hasEnoughBattery() {
+  struct sensor_value state_of_charge;
+
+  int rc = sensor_sample_fetch_chan(battery, SENSOR_CHAN_GAUGE_STATE_OF_CHARGE);
+
+  if (rc != 0) {
+    LOG_DBG("Failed to fetch battery values: %d", rc);
+    return false;
+  }
+
+  rc = sensor_channel_get(battery, SENSOR_CHAN_GAUGE_STATE_OF_CHARGE,
+                          &state_of_charge);
+
+  if (rc != 0) {
+    LOG_DBG("Failed to get battery state of charge: %d", rc);
+    return false;
+  }
+
+  LOG_DBG("Current charge: %d", state_of_charge.val1);
+  return state_of_charge.val1 > 20;
 }
 
 static void joystick_work_cb(struct k_work *work) {
@@ -68,8 +93,11 @@ static void joystick_work_cb(struct k_work *work) {
   int32_t dy =
       normalize(y_mv, config->min_mv, config->max_mv, config->dead_zone);
 
-  input_report_abs(dev, INPUT_ABS_X, dx, false, K_FOREVER);
-  input_report_abs(dev, INPUT_ABS_Y, dy, true, K_FOREVER);
+  // LOG_DBG("Sending report %d %d", dx, dy);
+  if (hasEnoughBattery()) {
+    input_report_abs(dev, INPUT_ABS_X, dx, false, K_FOREVER);
+    input_report_abs(dev, INPUT_ABS_Y, dy, true, K_FOREVER);
+  }
 }
 
 static int joystick_channel_setup(const struct device *adc, uint8_t channel_id,
